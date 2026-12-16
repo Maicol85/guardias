@@ -361,7 +361,9 @@ let state = {
   /* ─── Legajo, EDME-5 y encuestas. Todo esto vive SÓLO en modo jefe: los lectores de
      esos datos devuelven vacío sin sesión, y cerrarSesionJefe() limpia estos campos. */
   modalFicha: null,        // { medicoId } — ficha del médico abierta
-  edme: null,              // formulario de evaluación en curso (en memoria, sin guardar)
+  edme: null,              // formulario de evaluación en curso (en memoria, sin guardar).
+                           //   Lleva editId cuando lo que se está cargando es la CORRECCIÓN
+                           //   de una evaluación ya guardada, y no una nueva.
   edmeVer: null,           // { medicoId, id } — evaluación guardada que se está mirando
   modalCopiasLegajo: null, // versiones anteriores de los legajos
   edmeTab: "evaluar",      // "evaluar" | "historial" — los dos botones de la pestaña
@@ -370,7 +372,6 @@ let state = {
   legajoMigrado: false,    // la migración al formato nuevo ya corrió en esta sesión
   ausMigrado: false,       // el campo «justificada» ya se escribió en las ausencias viejas
   cfgTextosArea: "",       // área cuyos textos de nivel se están editando en Configuración
-  avisoEvalVisto: false,   // el cartel de pendientes se cerró en esta sesión
   encImportVersion: "medicos", // versión de encuesta hacia la que apunta "Cargar encuesta"
 };
 
@@ -1561,7 +1562,6 @@ function renderCalendario() {
 
     ${renderProtoResumen()}
     ${renderAvisoPestanas()}
-    ${renderAvisoEvalPendiente()}
     ${renderBannersMes()}
     ${state.copiarDiaOrigen ? `<div style="background:#eff6ff;border:1px solid #2563eb;border-radius:8px;padding:10px 14px;margin-bottom:10px">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px">
@@ -2551,6 +2551,8 @@ const AYUDA_TEMAS = [
     <p>Antes de cada borrado la app guarda sola una copia: <b>≡ → 🕑 Restaurar legajos</b> trae las últimas 6, con fecha, hora y motivo. Esas copias viven en el mismo navegador, así que <b>no reemplazan al archivo exportado</b>.</p>
     <p>El mes y los legajos son <b>dos archivos distintos</b>: «📤 Exportar mes» no incluye las fichas, y «🔐 Exportar legajos» no incluye las guardias. Para un respaldo completo hay que bajar los dos.</p>
     <p><b>La pestaña 📝 Evaluación tiene dos botones.</b> «Evaluar médico» es donde se hace la evaluación y se ven las anteriores de ese médico. <b>«Historial»</b> muestra una fila por cada evaluación guardada de todo el equipo, con los puntajes de las siete áreas; se filtra por período, por médico o por los dos, y el nombre del médico abre la evaluación completa.</p>
+    <p><b>Si te olvidaste un dato, se corrige: ✏️ Editar.</b> Está en cada evaluación guardada —en la lista del médico, en la fila del Historial y adentro de la evaluación abierta— y abre el mismo formulario con todo cargado. Al guardar <b>se reemplaza esa misma evaluación</b>: no queda una segunda. La fecha de evaluación sigue siendo la original y al lado se anota «editada el …»; el período sí se puede cambiar. Antes de reemplazarla la app guarda sola una copia, así que <b>≡ → 🕑 Restaurar legajos</b> trae la versión de antes. Si cancelás, no cambia nada.</p>
+    <p><b>El recordatorio de evaluación aparece sólo en el mes que toca</b>, y sólo acá adentro, arriba de los dos botones: con la frecuencia <i>semestral</i> en junio y diciembre, con <i>trimestral</i> en marzo, junio, septiembre y diciembre, y con <i>anual</i> en diciembre. Es una línea con el período sugerido y un botón <b>Entendido</b> que lo apaga por lo que queda del mes; el mes siguiente que corresponda vuelve solo. En el Calendario, en Equipo y en Estadísticas no aparece nada, y el menú no lleva ninguna marca.</p>
     <p><b>Lo que se baja del Historial.</b> Marcás las filas que querés y:<br>
        · <b>💾 Guardar PDF</b> arma un documento en hoja horizontal con esa tabla. Se hace por la ventana de imprimir del navegador: <b>en el destino elegí «Guardar como PDF»</b>, no una impresora.<br>
        · <b>⬇ Bajar Excel</b> baja un <code>.csv</code> con punto y coma, que Excel en español abre en columnas.<br>
@@ -2744,10 +2746,10 @@ function activarJefe() {
 function cerrarSesionJefe() {
   try { sessionStorage.removeItem("guardias_jefe"); } catch(e) {}
   /* Al salir del modo jefe NO queda nada del legajo en memoria: ni la ficha abierta, ni
-     la evaluación a medio cargar, ni el cartel de pendientes. Los lectores ya devuelven
-     vacío sin sesión, pero un modal abierto se seguiría dibujando con lo que tenía. */
+     la evaluación a medio cargar. Los lectores ya devuelven vacío sin sesión, pero un modal
+     abierto se seguiría dibujando con lo que tenía. */
   state.modalFicha = null; state.edme = null; state.edmeVer = null;
-  state.modalCopiasLegajo = null; state.avisoEvalVisto = false;
+  state.modalCopiasLegajo = null;
   state.edmeTab = "evaluar"; state.edmeHist = null; state.cfgTextosArea = "";
   state.fechaDraft = {}; state.legajoMigrado = false;
   state.jefe = false; state.view = "calendario"; state.modalDia = null;
@@ -6095,7 +6097,7 @@ const EVALS_KEY       = "guardias_evals";
 const EVALCFG_KEY     = "guardias_evalcfg";
 const ENCUESTAS_KEY   = "guardias_encuestas";
 const LEGAJOSNAP_KEY  = "guardias_legajo_snap";
-const POSPUESTO_KEY   = "guardias_eval_pospuesto";
+const AVISOMES_KEY    = "guardias_eval_aviso_mes";   // mes en que se cerró el aviso: "AAAA-MM"
 
 function legajoHabilitado() { return !!state.jefe && !state.compartido; }
 
@@ -6795,6 +6797,10 @@ function evalsDe(medicoId) {
       nota: String(e.nota == null ? "" : e.nota),
       areas: edmeAreasNorm(e.areas),
       faltas: faltasNorm(e.faltas),
+      /* Fecha de la última corrección. Vacía en una evaluación que nunca se editó —y en ese
+         caso la clave NO existe en disco, así que un registro viejo queda byte por byte como
+         estaba y legajoMigrar() no lo cuenta como "cambiado". */
+      editada: fechaNorm(e.editada),
     }))
     .sort((x, y) => (y.fechaEval || "").localeCompare(x.fechaEval || "") || (y.id || "").localeCompare(x.id || ""));
 }
@@ -6961,6 +6967,12 @@ function legajoMigrar(yaHayCopia) {
       };
       const fm = faltasNorm(e.faltas);
       if (fm !== null) reg.faltas = fm;   // se conserva; si no hay, la clave no se inventa
+      /* Igual que faltas: se conserva la fecha de corrección y, si no hay, la clave no se
+         escribe. Si la migración la borrara —o la inventara vacía— el JSON dejaría de
+         coincidir y el aviso «DATOS ACTUALIZADOS» saldría en CADA arranque sin que nada
+         hubiera cambiado. */
+      const fe = fechaNorm(e.editada);
+      if (fe) reg.editada = fe;
       if (JSON.stringify(e) !== JSON.stringify(reg)) nE++;
       return reg;
     });
@@ -7415,9 +7427,18 @@ function faltasNorm(v) {
   return Math.min(366, Math.round(n));
 }
 function edmeRef() {
-  if (!state.edme) state.edme = { medicoId: "", periodo: null, areas: edmeAreasVacias(), nota: "", fechaEval: hoyISO(), faltas: null };
+  if (!state.edme) state.edme = { medicoId: "", periodo: null, areas: edmeAreasVacias(), nota: "", fechaEval: hoyISO(), faltas: null, editId: "" };
   if (!state.edme.areas) state.edme.areas = edmeAreasVacias();
   return state.edme;
+}
+/* La evaluación guardada que se está corrigiendo, o null si el formulario es uno nuevo.
+   Se resuelve contra el disco en cada llamada: si el registro se borró en otra pestaña, esto
+   devuelve null y el formulario vuelve a comportarse como uno nuevo en vez de pisar nada. */
+function edmeEditando() {
+  const e = edmeRef();
+  const id = idSeguro(e.editId);
+  if (!id) return null;
+  return evalPorId(Number(e.medicoId), id);
 }
 function edmeSetFaltas(v) { edmeRef().faltas = faltasNorm(v); }   // sin render: el cursor se iría al final
 function edmeResetFaltas() { edmeRef().faltas = null; render(); }
@@ -7445,7 +7466,10 @@ function edmeFaltasHTML(datos, e) {
 function edmeSetMedico(v) {
   const e = edmeRef();
   const nuevo = String(v || "");
-  if (nuevo !== String(e.medicoId)) { e.areas = edmeAreasVacias(); e.nota = ""; e.faltas = null; }
+  /* Durante una corrección el médico no se puede cambiar —el selector se dibuja como texto
+     fijo—, pero si por cualquier camino se llega acá, cambiarlo abandona la corrección en vez
+     de dejar el editId apuntando a una evaluación de OTRO médico. */
+  if (nuevo !== String(e.medicoId)) { e.areas = edmeAreasVacias(); e.nota = ""; e.faltas = null; e.editId = ""; }
   e.medicoId = nuevo;
   render();
 }
@@ -7471,7 +7495,45 @@ function irAEvaluar(medicoId) {
   fechaDraftReset();
   const e = edmeRef();
   if (String(e.medicoId) !== String(numId(medicoId))) { e.areas = edmeAreasVacias(); e.nota = ""; e.faltas = null; }
+  e.editId = "";   // «Evaluar» del cartel siempre abre una evaluación NUEVA
   e.medicoId = numId(medicoId);
+  render();
+}
+
+/* ─── EDITAR UNA EVALUACIÓN YA GUARDADA ─────────────────────────
+   Carga la evaluación en el MISMO formulario de siempre y marca editId. Mientras editId esté
+   puesto, edmeGuardar() reemplaza ese registro en su lugar en vez de agregar uno nuevo.
+   Nada se escribe hasta que se toque Guardar: cancelar no puede cambiar nada porque no hay
+   nada escrito que deshacer. */
+function edmeEditar(medicoId, id) {
+  if (!legajoHabilitado()) return;            // un médico común no edita, ni forzando la vista
+  const mid = Number(medicoId);
+  const ev = evalPorId(mid, id);
+  if (!ev || !getMedico(mid)) return;
+  const e = edmeRef();
+  e.medicoId = numId(mid);
+  e.editId = idSeguro(ev.id);
+  // Copias propias: tocar el formulario no debe tocar lo guardado mientras no se guarde.
+  e.periodo = edmePerNorm(ev.periodo);
+  e.areas   = edmeAreasNorm(ev.areas);
+  e.nota    = String(ev.nota || "");
+  e.faltas  = faltasNorm(ev.faltas);          // null = seguir usando lo que cuenta la app
+  e.fechaEval = ev.fechaEval;                 // la fecha original NO se mueve al corregir
+  state.edmeVer = null;
+  state.modalFicha = null;
+  state.view = "evaluacion";
+  state.edmeTab = "evaluar";
+  fechaDraftReset();                          // los selectores de día/mes/año arrancan de cero
+  render();
+}
+/* Salir de la corrección sin tocar nada. El formulario queda vacío, como después de guardar:
+   dejarlo con los valores cargados invitaba a volver a guardarlos como evaluación nueva. */
+function edmeCancelarEdicion() {
+  const e = edmeRef();
+  e.editId = "";
+  e.areas = edmeAreasVacias(); e.nota = ""; e.faltas = null;
+  e.fechaEval = hoyISO();
+  fechaDraftReset();
   render();
 }
 
@@ -7583,9 +7645,16 @@ function edmeGuardar() {
   const mid = Number(e.medicoId);
   const m = getMedico(mid);
   if (!mid || !m) { alert("Elegí primero el médico a evaluar."); return; }
+  /* ¿Esto corrige una evaluación guardada, o crea una nueva? Se resuelve UNA vez acá y de
+     ahí sale todo lo que difiere: la fecha, la advertencia de duplicado, la copia previa y
+     el lugar donde se escribe. Si el registro ya no está —lo borraron en otra pestaña— cae
+     a evaluación nueva en vez de escribir en el vacío. */
+  const edit = edmeEditando();
   const per = edmePerNorm(edmePerRef());
   if (!edmePerValido(per)) { alert("El período está incompleto: elegí las dos fechas del rango libre (día, mes y año de cada una)."); return; }
-  if (!fechaCompleta(e.fechaEval)) { alert("Elegí la fecha de la evaluación: día, mes y año, o sólo mes y año."); return; }
+  // Al corregir, la fecha de evaluación es la ORIGINAL: no se vuelve a elegir.
+  const fechaEval = edit ? edit.fechaEval : e.fechaEval;
+  if (!fechaCompleta(fechaEval)) { alert("Elegí la fecha de la evaluación: día, mes y año, o sólo mes y año."); return; }
   const prom = edmePromedio(e.areas, evalCfgLeer().pesos);
   if (!prom.calificadas) { alert("Todavía no calificaste ninguna área."); return; }
   const faltan = EDME_AREAS.filter(a => !(Number(e.areas[a.id].n) >= 1));
@@ -7594,20 +7663,25 @@ function edmeGuardar() {
       "\n\nSe guardan como «sin calificar» y no entran en el promedio.\n\n¿Guardar igual?")) return;
 
   /* Ya hay una evaluación de este médico para este mismo período. No se bloquea —puede
-     haber una corrección o una segunda instancia—, pero se avisa antes de crear otra. */
+     haber una corrección o una segunda instancia—, pero se avisa antes. Al corregir, la que
+     se está corrigiendo NO cuenta como repetida de sí misma: sólo avisa si el período nuevo
+     choca con OTRA evaluación del mismo médico. */
   const clave = edmePerClave(per);
-  const repetidas = evalsDe(mid).filter(x => edmePerClave(x.periodo) === clave);
+  const repetidas = evalsDe(mid).filter(x => edmePerClave(x.periodo) === clave && (!edit || x.id !== edit.id));
   if (repetidas.length && !confirm("⚠️ YA HAY UNA EVALUACIÓN DE ESTE PERÍODO\n\n" +
       m.nombre + " ya tiene " + repetidas.length + " evaluación(es) de «" + edmePerEtiqueta(per) + "»:\n\n· " +
       repetidas.map(x => "evaluada el " + fmtFechaO(x.fechaEval)).join("\n· ") +
-      "\n\nSi guardás, queda otra más: la anterior NO se reemplaza ni se borra.\n\n¿Guardar igual?")) return;
+      (edit
+        ? "\n\nSi guardás, la que estás corrigiendo queda también en ese período: ninguna de las otras se reemplaza ni se borra."
+        : "\n\nSi guardás, queda otra más: la anterior NO se reemplaza ni se borra.") +
+      "\n\n¿Guardar igual?")) return;
 
   const reg = {
-    id: "e" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    id: edit ? edit.id : ("e" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
     medicoId: mid,
     periodo: per,
     etiqueta: edmePerEtiqueta(per),
-    fechaEval: fechaNorm(e.fechaEval) || hoyISO(),
+    fechaEval: fechaNorm(fechaEval) || hoyISO(),
     nota: e.nota || "",
     areas: edmeAreasNorm(e.areas),
   };
@@ -7616,13 +7690,34 @@ function edmeGuardar() {
      ni dispara su aviso en cada arranque. */
   const fManual = faltasNorm(e.faltas);
   if (fManual !== null) reg.faltas = fManual;
+  // Misma regla para la fecha de corrección: sólo existe en una evaluación que se editó.
+  if (edit) reg.editada = hoyISO();
+
   const arr = evalsTodas()[numId(mid)];
   const lista = Array.isArray(arr) ? arr.slice() : [];
-  lista.push(reg);
+  if (edit) {
+    /* Reemplazo EN SU LUGAR, buscando por id en el array crudo del disco. Pisar por índice
+       no servía: evalsDe() devuelve la lista ordenada por fecha, que no es el orden guardado.
+       Si el id no aparece —se borró en otra pestaña mientras se corregía— no se agrega una
+       evaluación de contrabando: se avisa y no se escribe nada. */
+    const i = lista.findIndex(x => x && typeof x === "object" && idSeguro(x.id) === reg.id);
+    if (i < 0) {
+      alert("⚠️ Esa evaluación ya no está guardada: se borró desde otra pestaña mientras la corregías.\n\n" +
+        "No se guardó nada. Lo que cargaste sigue en el formulario.");
+      return;
+    }
+    // Copia previa ANTES de pisar: se vuelve atrás desde ≡ → 🕑 Restaurar legajos.
+    if (!legajoSnapAntesDe("antes de editar una evaluación")) return;
+    lista[i] = reg;
+  } else {
+    lista.push(reg);
+  }
   if (!evalsGuardarDe(mid, lista)) return;
   // Se limpia el formulario: la evaluación guardada ya se ve en el historial.
   e.areas = edmeAreasVacias(); e.nota = ""; e.faltas = null;
-  alert("✅ Evaluación guardada: " + m.nombre + " — " + reg.etiqueta + ".");
+  e.editId = "";
+  if (edit) { e.fechaEval = hoyISO(); fechaDraftReset(); }
+  alert((edit ? "✅ Evaluación actualizada: " : "✅ Evaluación guardada: ") + m.nombre + " — " + reg.etiqueta + ".");
   render();
 }
 function edmeBorrar(medicoId, id) {
@@ -7780,6 +7875,7 @@ function renderEvaluacion() {
       font-weight:${tab === id ? "700" : "600"};font-size:0.84rem;border-radius:8px;cursor:pointer">${icono} ${escHTML(txt)}</button>`;
   return `
     <div class="section-title">📝 Evaluación de desempeño — EDME-5 <span style="font-size:0.72rem;color:#b45309;font-weight:400">(versión preliminar)</span></div>
+    ${renderAvisoEvalMes()}
     <div style="display:flex;gap:9px;flex-wrap:wrap;margin-bottom:16px">
       ${b("evaluar", "📝", "Evaluar médico")}${b("historial", "📋", "Historial")}
     </div>
@@ -7795,8 +7891,17 @@ function renderEdmeEvaluar() {
   const datos = m ? edmeDatos(mid, per) : null;
   const prom = edmePromedio(e.areas, cfg.pesos);
   const alertas = EDME_AREAS.filter(a => edmeEsAlerta(e.areas[a.id].n));
-  const previa = m ? evalUltima(mid) : null;
   const historial = m ? evalsDe(mid) : [];
+  const edit = m ? edmeEditando() : null;
+  /* Con qué evaluación se compara lo que hay en el formulario. En una evaluación nueva es la
+     última guardada. Al CORREGIR una, la última guardada puede ser ella misma —compararla
+     contra sí misma no dice nada—, así que se toma la que viene justo después en la lista
+     (que está de la más nueva a la más vieja): la anterior de verdad. */
+  const previa = !m ? null
+    : (edit ? (function () {
+        const i = historial.findIndex(x => x.id === edit.id);
+        return (i >= 0 && i + 1 < historial.length) ? historial[i + 1] : null;
+      })() : evalUltima(mid));
 
   const selMedico = `<select class="form-select" onchange="edmeSetMedico(this.value)">
       <option value="">— Elegí el médico —</option>
@@ -7805,7 +7910,6 @@ function renderEdmeEvaluar() {
 
   if (!m) {
     return `
-      ${renderAvisoEvalPendiente()}
       <div class="card-wrap" style="padding:16px">
         <div class="form-label">Médico a evaluar</div>
         ${selMedico}
@@ -7885,7 +7989,7 @@ function renderEdmeEvaluar() {
         Anterior: <b>${escHTML(edmePerEtiqueta(previa.periodo))}</b>, evaluada el ${escHTML(fmtFechaO(previa.fechaEval))}.
       </div>
       <div style="overflow-x:auto">
-        ${edmeTablaComparada({ titulo: "Anterior", areas: previa.areas }, { titulo: "Esta (sin guardar)", areas: e.areas }, cfg.pesos)}
+        ${edmeTablaComparada({ titulo: "Anterior", areas: previa.areas }, { titulo: edit ? "Ésta (corregida, sin guardar)" : "Esta (sin guardar)", areas: e.areas }, cfg.pesos)}
       </div>
     </div>` : "";
 
@@ -7896,21 +8000,51 @@ function renderEdmeEvaluar() {
       <div style="min-width:190px">
         <div style="font-size:0.81rem;font-weight:700;color:#111827">${escHTML(edmePerEtiqueta(ev.periodo))}</div>
         <div style="font-size:0.71rem;color:#6b7280">Evaluada el ${escHTML(fmtFechaO(ev.fechaEval))} · promedio ${p.calificadas ? edmeFmt(p.valor) : "—"}
-          ${al ? `<span style="color:#b91c1c;font-weight:700"> · 🔴 ${al} en alerta</span>` : ""}</div>
+          ${al ? `<span style="color:#b91c1c;font-weight:700"> · 🔴 ${al} en alerta</span>` : ""}
+          ${ev.editada ? `<span style="color:#1d4ed8"> · editada el ${escHTML(fmtFechaO(ev.editada))}</span>` : ""}</div>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn btn-secondary btn-sm" onclick="abrirEval(${numId(mid)},'${idSeguro(ev.id)}')">👁 Ver</button>
+        <button class="btn btn-secondary btn-sm" onclick="edmeEditar(${numId(mid)},'${idSeguro(ev.id)}')" title="Corregir esta evaluación: se reemplaza, no se duplica">✏️ Editar</button>
         <button class="btn btn-secondary btn-sm" onclick="exportarEvalPDF(${numId(mid)},'${idSeguro(ev.id)}')">💾 PDF</button>
         <button class="btn btn-secondary btn-sm" style="color:#b91c1c;border-color:#fecaca" onclick="edmeBorrar(${numId(mid)},'${idSeguro(ev.id)}')">🗑</button>
       </div>
     </div>`;
   }).join("") : `<div style="font-size:0.76rem;color:#9ca3af;padding:6px 0">Todavía no hay evaluaciones guardadas de este médico.</div>`;
 
-  return `
-    ${renderAvisoEvalPendiente()}
+  /* Encabezado del formulario cuando se está CORRIGIENDO una evaluación guardada. El médico
+     y la fecha de evaluación se muestran como texto fijo, no como controles: la fecha original
+     no se mueve al corregir, y dibujar un selector cuyo valor después se descarta sería una
+     trampa. El período sí se puede cambiar. */
+  const cab = edit ? `
+    <div style="background:#eff6ff;border:1px solid #93c5fd;border-radius:9px;padding:11px 13px;margin-bottom:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+        <div style="font-size:0.86rem;font-weight:700;color:#1e40af">✏️ Estás corrigiendo una evaluación guardada</div>
+        <button class="btn btn-secondary btn-sm" onclick="edmeCancelarEdicion()">Cancelar edición</button>
+      </div>
+      <div style="font-size:0.74rem;color:#1e3a8a;line-height:1.55">
+        <b>${escHTML(m.nombre)}</b> · evaluada el <b>${escHTML(fmtFechaO(edit.fechaEval))}</b>${edit.editada
+          ? ` <span style="color:#1d4ed8">(ya editada el ${escHTML(fmtFechaO(edit.editada))})</span>` : ""}<br>
+        Al guardar se <b>reemplaza esa misma evaluación</b>: no queda una segunda. La fecha de evaluación
+        no se mueve y se anota «editada el ${escHTML(fmtFecha(hoyISO()))}». El período sí se puede cambiar.
+        Antes de reemplazarla se guarda una copia en <b>≡ → 🕑 Restaurar legajos</b>.
+      </div>
+    </div>` : "";
 
+  return `
+    ${cab}
     <div class="card-wrap" style="padding:14px;margin-bottom:16px">
-      <div class="form-grid-2" style="margin-bottom:0">
+      ${edit ? `<div class="form-grid-2" style="margin-bottom:0">
+        <div>
+          <div class="form-label">Médico evaluado</div>
+          <div style="font-size:0.84rem;font-weight:700;color:#111827;padding:8px 0">${escHTML(m.nombre)}</div>
+        </div>
+        <div>
+          <div class="form-label">Fecha de la evaluación (original)</div>
+          <div style="font-size:0.84rem;font-weight:700;color:#111827;padding:8px 0">${escHTML(fmtFechaO(edit.fechaEval))}
+            <span style="font-size:0.7rem;font-weight:400;color:#6b7280">— no cambia al corregir</span></div>
+        </div>
+      </div>` : `<div class="form-grid-2" style="margin-bottom:0">
         <div>
           <div class="form-label">Médico a evaluar</div>
           ${selMedico}
@@ -7919,7 +8053,7 @@ function renderEdmeEvaluar() {
           <div class="form-label">Fecha de la evaluación</div>
           ${renderFechaSel("ev|0|0", e.fechaEval)}
         </div>
-      </div>
+      </div>`}
       <div style="margin-top:10px">${renderEdmePeriodo()}</div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap">
         <div style="font-size:0.73rem;color:#6b7280">Evaluando a <b>${escHTML(m.nombre)}</b> · período <b>${escHTML(edmePerEtiqueta(per))}</b></div>
@@ -7943,8 +8077,8 @@ function renderEdmeEvaluar() {
     ${comparacion}
 
     <div style="display:grid;grid-template-columns:1fr auto;gap:10px;margin-top:16px">
-      <button class="btn btn-primary" onclick="edmeGuardar()">💾 Guardar evaluación</button>
-      <button class="btn btn-secondary" onclick="edmeLimpiarForm()">Limpiar formulario</button>
+      <button class="btn btn-primary" onclick="edmeGuardar()">${edit ? "💾 Guardar los cambios" : "💾 Guardar evaluación"}</button>
+      <button class="btn btn-secondary" onclick="${edit ? "edmeCancelarEdicion()" : "edmeLimpiarForm()"}">${edit ? "Cancelar edición" : "Limpiar formulario"}</button>
     </div>
 
     <div class="card-wrap" style="padding:14px;margin-top:18px">
@@ -8059,7 +8193,14 @@ function renderEdmeHistorial() {
       <td><button type="button" onclick="abrirEval(${numId(f.medico.id)},'${idSeguro(f.ev.id)}')"
         style="background:none;border:none;padding:0;color:#1d4ed8;font-weight:600;font-size:0.78rem;cursor:pointer;text-align:left;text-decoration:underline"
         title="Abrir la evaluación completa">${escHTML(f.medico.nombre)}</button></td>
-      <td style="font-size:0.75rem">${escHTML(f.perEtiqueta)}<div style="font-size:0.66rem;color:#9ca3af">evaluada el ${escHTML(fmtFechaO(f.ev.fechaEval))}</div></td>
+      <td style="font-size:0.75rem">${escHTML(f.perEtiqueta)}
+        <div style="font-size:0.66rem;color:#9ca3af;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <span>evaluada el ${escHTML(fmtFechaO(f.ev.fechaEval))}${f.ev.editada
+            ? ` <span style="color:#1d4ed8">(editada el ${escHTML(fmtFechaO(f.ev.editada))})</span>` : ""}</span>
+          <button type="button" onclick="edmeEditar(${numId(f.medico.id)},'${idSeguro(f.ev.id)}')"
+            title="Corregir esta evaluación: se reemplaza, no se duplica" aria-label="Editar esta evaluación"
+            style="background:#fff;border:1px solid #d1d5db;border-radius:5px;padding:1px 7px;cursor:pointer;font-size:0.68rem;color:#374151;font-weight:600">✏️ Editar</button>
+        </div></td>
       ${celdas}
       <td style="text-align:center;font-weight:700">${pr.calificadas ? escHTML(edmeFmt(pr.valor)) : "—"}</td>
     </tr>`;
@@ -8139,7 +8280,8 @@ function renderModalEval() {
           <button onclick="cerrarEval()" style="background:transparent;border:none;font-size:1.2rem;cursor:pointer;color:#6b7280">✕</button>
         </div>
         <div style="font-size:0.73rem;color:#6b7280;margin-bottom:10px">
-          Período <b>${escHTML(edmePerEtiqueta(ev.periodo))}</b> <span style="color:#9ca3af">(${escHTML(edmePerRangoTexto(ev.periodo))})</span> · evaluada el ${escHTML(fmtFechaO(ev.fechaEval))}
+          Período <b>${escHTML(edmePerEtiqueta(ev.periodo))}</b> <span style="color:#9ca3af">(${escHTML(edmePerRangoTexto(ev.periodo))})</span> · evaluada el ${escHTML(fmtFechaO(ev.fechaEval))}${ev.editada
+            ? ` <span style="color:#1d4ed8">(editada el ${escHTML(fmtFechaO(ev.editada))})</span>` : ""}
         </div>
       </div>
       <div class="modal-scroll-body">
@@ -8162,8 +8304,9 @@ function renderModalEval() {
             { titulo: "Ésta (" + fmtFechaO(ev.fechaEval) + ")", areas: ev.areas }, cfg.pesos)}</div>
         </div>` : `<div style="margin-top:14px;font-size:0.74rem;color:#9ca3af">No hay una evaluación anterior con la que comparar.</div>`}
       </div>
-      <div class="modal-scroll-foot" style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div class="modal-scroll-foot" style="display:grid;grid-template-columns:1fr auto auto;gap:10px">
         <button class="btn btn-primary" onclick="exportarEvalPDF(${numId(mid)},'${idSeguro(ev.id)}')">💾 Guardar PDF</button>
+        <button class="btn btn-secondary" onclick="edmeEditar(${numId(mid)},'${idSeguro(ev.id)}')" title="Corregir esta evaluación: se reemplaza, no se duplica">✏️ Editar</button>
         <button class="btn btn-secondary" onclick="cerrarEval()">Cerrar</button>
       </div>
     </div>
@@ -8198,7 +8341,8 @@ function exportarEvalPDF(medicoId, id) {
     ${filaDato("Ingreso a la institución", fmtFecha(f.ingresoInst) + (antiguedadTexto(f.ingresoInst) ? "  —  antigüedad: " + antiguedadTexto(f.ingresoInst) : ""))}
     ${filaDato("Ingreso al servicio", fmtFecha(f.ingresoServ) + (antiguedadTexto(f.ingresoServ) ? "  —  antigüedad: " + antiguedadTexto(f.ingresoServ) : ""))}
     <tr><th>Período evaluado</th><td><b>${escHTML(edmePerEtiqueta(ev.periodo))}</b> — ${escHTML(edmePerRangoTexto(ev.periodo))}</td></tr>
-    <tr><th>Fecha de evaluación</th><td>${escHTML(fmtFechaO(ev.fechaEval))}</td></tr>
+    <tr><th>Fecha de evaluación</th><td>${escHTML(fmtFechaO(ev.fechaEval))}${ev.editada
+      ? ` <span class="edit">(editada el ${escHTML(fmtFechaO(ev.editada))})</span>` : ""}</td></tr>
   </table>`;
 
   // Perfil: una fila por área, con la barra dibujada en bloques (sin imágenes ni librerías).
@@ -8257,6 +8401,7 @@ function exportarEvalPDF(medicoId, id) {
   .linea { border-top:1px solid #d1d5db; margin-top:9px; }
   .conf { display:inline-block; border:1.5px solid #b91c1c; color:#b91c1c; font-size:8.5pt; font-weight:700;
           letter-spacing:1.5px; padding:3px 12px; border-radius:3px; margin-top:8px; text-transform:uppercase; }
+  .edit { font-size:8.5pt; color:#6b7280; font-weight:400; }   /* «(editada el …)», discreto, al lado de la fecha */
   .sec { font-size:10pt; font-weight:700; text-transform:uppercase; letter-spacing:.6px; color:#374151;
          border-bottom:1px solid #9ca3af; padding-bottom:3px; margin:16px 0 8px; }
   .subsec { font-size:8.5pt; color:#6b7280; margin:-4px 0 7px; }
@@ -8499,76 +8644,105 @@ function edmeHistCSV() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-// ─── AVISO PERIÓDICO DE EVALUACIÓN ───────────────────────────
-/* El aviso aparece AL ABRIR LA APP en modo jefe. No manda notificaciones afuera: no hay
-   servidor, no hay mail y no hay push — si la app no se abre, el aviso no existe. */
-function mesesEntre(valorDesde, hastaDate) {
-  const p = String(fechaISO(valorDesde) || "").split("-");
-  if (p.length !== 3) return null;
-  const a = Number(p[0]), m = Number(p[1]), d = Number(p[2]);
-  if (!Number.isFinite(a) || !Number.isFinite(m) || !Number.isFinite(d)) return null;
-  const h = hastaDate || new Date();
-  let meses = (h.getFullYear() - a) * 12 + (h.getMonth() - (m - 1));
-  if (h.getDate() < d) meses--;
-  return meses;
-}
-function evalPendientes() {
-  if (!legajoHabilitado()) return [];
-  const cfg = evalCfgLeer();
-  if (!cfg.meses) return [];
-  const out = [];
+// ─── AVISO DE EVALUACIÓN: SÓLO EN EL MES QUE CORRESPONDE ─────
+/* El aviso vive ÚNICAMENTE dentro de la pestaña 📝 Evaluación, arriba de los dos botones, y
+   sólo en los meses que marca la frecuencia configurada. No hay cartel en el Calendario, ni
+   en Equipo, ni en Estadísticas, ni en Configuración, y no hay puntito ni marca de ninguna
+   clase en el menú: el jefe ya sabe cuándo evalúa, y un cartel permanente arriba del
+   calendario se vuelve paisaje. Tampoco lleva la lista de médicos: para eso está el Historial.
+   No manda notificaciones afuera: no hay servidor, no hay mail y no hay push — si la app no
+   se abre, el aviso no existe. */
+
+// Mes en curso como "AAAA-MM", con la misma zona horaria que hoyISO().
+function mesActualClave() { const d = new Date(); return d.getFullYear() + "-" + pad2(d.getMonth() + 1); }
+
+/* Fecha de la última evaluación hecha a CUALQUIER médico, o "" si no se evaluó a nadie.
+   La usa nada más la regla de las frecuencias que no dividen a 12. */
+function evalUltimaFechaEquipo() {
+  if (!legajoHabilitado()) return "";
+  let max = "";
   medicos.forEach(m => {
-    const u = evalUltima(m.id);
-    if (!u || !u.fechaEval) { out.push({ medico: m, ultima: null, meses: null }); return; }
-    const mm = mesesEntre(u.fechaEval);
-    if (mm === null || mm >= cfg.meses) out.push({ medico: m, ultima: u, meses: mm });
+    evalsDe(m.id).forEach(ev => {
+      const f = fechaISO(ev.fechaEval);
+      if (f && f > max) max = f;
+    });
   });
+  return max;
+}
+
+/* Nombres de los meses en que toca avisar, para explicarlo en Configuración. */
+function evalMesesQueTocan(meses) {
+  const out = [];
+  for (let m = meses; m <= 12; m += meses) out.push(MESES[m - 1].toLowerCase());
   return out;
 }
-function evalPospuestoHasta() {
-  try { return Number(localStorage.getItem(POSPUESTO_KEY)) || 0; } catch (e) { return 0; }
+
+/* ¿Este mes toca evaluar? null si no; si sí, { meses, regla }.
+
+   · Frecuencias que DIVIDEN a 12 (1, 2, 3, 4, 6, 12) → los meses múltiplos de N. Cada 3 cae
+     en marzo, junio, septiembre y diciembre; cada 6 en junio y diciembre; cada 12 sólo en
+     diciembre; cada 4 en abril, agosto y diciembre. Diciembre cae siempre, que es lo que uno
+     espera de un ciclo que cierra el año.
+
+   · Frecuencias que NO dividen a 12 (5, 7, 8, 9, 10, 11…) → no hay calendario fijo posible,
+     así que se cuenta desde la última evaluación hecha: el mes de esa fecha más N meses. Si
+     nunca se evaluó a nadie, el mes actual. Y se avisa de ese mes EN ADELANTE, no sólo en ese
+     mes exacto: si el mes cae y la app no se abre, el aviso se perdería para siempre, porque
+     sin evaluaciones nuevas la fecha de referencia no se mueve nunca. Igual aparece una sola
+     vez por mes, porque «Entendido» lo apaga hasta el mes siguiente. */
+function evalMesToca() {
+  if (!legajoHabilitado()) return null;
+  const meses = evalCfgLeer().meses;
+  if (!meses) return null;
+  const hoy = new Date();
+  if (12 % meses === 0) {
+    if ((hoy.getMonth() + 1) % meses !== 0) return null;
+    return { meses: meses, regla: "fija" };
+  }
+  const ult = evalUltimaFechaEquipo();
+  let objetivo;
+  if (!ult) {
+    objetivo = hoy.getFullYear() * 12 + hoy.getMonth();
+  } else {
+    objetivo = Number(ult.slice(0, 4)) * 12 + (Number(ult.slice(5, 7)) - 1) + meses;
+  }
+  if (hoy.getFullYear() * 12 + hoy.getMonth() < objetivo) return null;
+  return { meses: meses, regla: "desdeUltima" };
 }
-function evalPosponer() {
-  const dias = 7;
-  try { localStorage.setItem(POSPUESTO_KEY, String(Date.now() + dias * 24 * 3600 * 1000)); } catch (e) {}
-  state.avisoEvalVisto = true;
+
+/* «Entendido»: el aviso se apaga por lo que queda del mes. Se guarda EL MES, no un plazo de
+   días, así que en el próximo mes que corresponda vuelve a salir solo. */
+function evalAvisoCerradoMes() {
+  try { return String(localStorage.getItem(AVISOMES_KEY) || ""); } catch (e) { return ""; }
+}
+function evalAvisoEntendido() {
+  try { localStorage.setItem(AVISOMES_KEY, mesActualClave()); } catch (e) {}
   render();
 }
-function evalAvisoCerrar() { state.avisoEvalVisto = true; render(); }
-/* Cartel de médicos pendientes. Se dibuja en el calendario y en la pestaña Evaluación.
-   Se oculta si fue pospuesto o si ya se cerró en esta sesión. */
-function renderAvisoEvalPendiente() {
-  if (!legajoHabilitado()) return "";
-  if (state.avisoEvalVisto) return "";
-  if (Date.now() < evalPospuestoHasta()) return "";
-  const cfg = evalCfgLeer();
-  if (!cfg.meses) return "";
-  const pend = evalPendientes();
-  if (!pend.length) return "";
-  const filas = pend.slice(0, 12).map(p => `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid #fde68a">
-      <span style="font-size:0.78rem;color:#78350f">
-        <b>${escHTML(p.medico.nombre)}</b>
-        <span style="font-size:0.71rem;color:#92400e">${p.ultima
-          ? "— última: " + escHTML(fmtFechaO(p.ultima.fechaEval)) + (p.meses !== null ? " (hace " + p.meses + " mes" + (p.meses !== 1 ? "es" : "") + ")" : "")
-          : "— nunca fue evaluado"}</span>
-      </span>
-      <button class="btn btn-secondary btn-sm" onclick="irAEvaluar(${numId(p.medico.id)})">Evaluar</button>
-    </div>`).join("");
-  return `<div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:9px;padding:11px 13px;margin-bottom:12px">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:7px;flex-wrap:wrap">
-      <div style="font-size:0.86rem;font-weight:700;color:#92400e">🔔 ${pend.length} médico${pend.length !== 1 ? "s" : ""} con la evaluación vencida</div>
-      <div style="display:flex;gap:6px">
-        <button class="btn btn-secondary btn-sm" onclick="evalPosponer()">Posponer 7 días</button>
-        <button class="btn btn-secondary btn-sm" onclick="evalAvisoCerrar()">Cerrar por ahora</button>
-      </div>
+
+/* El aviso: una línea, el período sugerido que la app ya calcula, y «Entendido». Sin lista
+   de médicos, sin «Posponer» y sin ningún otro botón. */
+function renderAvisoEvalMes() {
+  const t = evalMesToca();
+  if (!t) return "";
+  if (evalAvisoCerradoMes() === mesActualClave()) return "";
+  const titulo = (t.meses === 3 || t.meses === 6 || t.meses === 12)
+    ? "Este mes corresponde la evaluación " +
+      (t.meses === 3 ? "trimestral" : t.meses === 6 ? "semestral" : "anual") + " del equipo."
+    : "Este mes corresponde la evaluación del equipo (cada " + t.meses + " meses).";
+  const sug = edmePerSugerido();
+  const r = edmePerRango(sug);
+  const rango = (r.desde && r.hasta) ? fmtFecha(r.desde) + " – " + fmtFecha(r.hasta) : "";
+  const per = edmePerNorm(sug).tipo === "rango"
+    ? rango
+    : edmePerEtiqueta(sug) + (rango ? " (" + rango + ")" : "");
+  return `<div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:9px;padding:10px 13px;margin-bottom:12px;
+      display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+    <div style="min-width:220px">
+      <div style="font-size:0.84rem;font-weight:700;color:#92400e">📅 ${escHTML(titulo)}</div>
+      ${per ? `<div style="font-size:0.73rem;color:#92400e;margin-top:3px">Período sugerido: <b>${escHTML(per)}</b></div>` : ""}
     </div>
-    <div style="font-size:0.72rem;color:#92400e;margin-bottom:6px;line-height:1.45">
-      Configuraste un recordatorio cada <b>${cfg.meses} mes${cfg.meses !== 1 ? "es" : ""}</b>.
-      Este cartel aparece <b>al abrir la app</b> en modo jefe: la app no manda mails ni notificaciones afuera.
-    </div>
-    ${filas}
-    ${pend.length > 12 ? `<div style="font-size:0.72rem;color:#92400e;margin-top:6px">…y ${pend.length - 12} más.</div>` : ""}
+    <button class="btn btn-secondary btn-sm" onclick="evalAvisoEntendido()">Entendido</button>
   </div>`;
 }
 
@@ -8587,8 +8761,6 @@ function renderCfgEvaluacion() {
       style="padding:6px 12px;border:1px solid ${cfg.meses === o.v ? "#2563eb" : "#d1d5db"};border-radius:6px;
       background:${cfg.meses === o.v ? "#eff6ff" : "#fff"};color:${cfg.meses === o.v ? "#1d4ed8" : "#374151"};
       font-weight:${cfg.meses === o.v ? "700" : "600"};font-size:0.76rem;cursor:pointer">${escHTML(o.t)}</button>`).join("");
-
-  const pend = cfg.meses ? evalPendientes() : [];
 
   const filasPesos = EDME_AREAS.map(a => `
     <div style="display:grid;grid-template-columns:1fr 80px;gap:8px;align-items:center;padding:4px 0;border-bottom:1px solid #f1f5f9">
@@ -8613,14 +8785,19 @@ function renderCfgEvaluacion() {
       </div>
       <div style="font-size:0.73rem;color:#6b7280;line-height:1.55">
         ${cfg.meses
-          ? `Cuando pasan <b>${cfg.meses} mes${cfg.meses !== 1 ? "es" : ""}</b> desde la última evaluación de un médico —o si nunca fue evaluado—
-             aparece un cartel con la lista de pendientes y un botón para evaluarlo.
-             ${pend.length ? `Ahora mismo hay <b>${pend.length}</b> pendiente${pend.length !== 1 ? "s" : ""}.` : "Ahora mismo no hay ninguno pendiente."}`
-          : "El recordatorio está apagado: no aparece ningún cartel."}
+          ? `Un recordatorio corto aparece <b>dentro de la pestaña 📝 Evaluación</b>, arriba de los dos botones,
+             ${12 % cfg.meses === 0
+               ? `y sólo en <b>${escHTML(evalMesesQueTocan(cfg.meses).join(", ").replace(/, ([^,]*)$/, " y $1"))}</b>.`
+               : `y sólo desde el mes que cae <b>${cfg.meses} meses</b> después de la última evaluación hecha
+                  (o este mes, si todavía no se evaluó a nadie): ${cfg.meses} no divide a 12, así que no hay meses fijos del año que marcar.`}
+             Trae el período sugerido y un botón <b>Entendido</b> que lo apaga por lo que queda del mes.`
+          : "El recordatorio está apagado: no aparece ningún aviso."}
       </div>
       <div style="font-size:0.72rem;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:7px 10px;margin-top:8px;line-height:1.5">
-        ⚠️ El aviso aparece <b>al abrir la app</b>, en modo jefe. GuardiaSync <b>no manda notificaciones afuera</b>:
-        no hay mails, ni mensajes, ni avisos del teléfono. Si la app no se abre, el recordatorio no suena.
+        ⚠️ El aviso se ve <b>sólo dentro de la pestaña 📝 Evaluación</b> y <b>sólo en modo jefe</b>: no aparece en el
+        Calendario, ni en Equipo, ni en Estadísticas, ni acá, y el menú no lleva ninguna marca.
+        GuardiaSync <b>no manda notificaciones afuera</b>: no hay mails, ni mensajes, ni avisos del teléfono.
+        Si la app no se abre, el recordatorio no suena.
       </div>
 
       <div style="border-top:1px solid #e5e7eb;margin-top:14px;padding-top:12px">
