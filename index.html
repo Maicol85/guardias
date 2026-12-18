@@ -378,7 +378,10 @@ let state = {
   carta: null,             // borrador de la carta en pantalla (en memoria, sin guardar)
   cartaVer: "",            // id de la carta del historial desplegada
   cartaBorrar: "",         // id de la carta con el «¿Seguro? Sí / No» abierto en su fila
-  cartaCfgPaso: "",        // confirmación en línea de Configuración: "modelo" | "firma"
+  cartaCfgPaso: "",        // confirmación en línea para quitar la firma, en Datos del servicio
+  cartaModeloEdit: false,  // pantalla «Editar modelo» abierta
+  cartaModeloTxt: "",      // borrador del modelo mientras se edita (en memoria hasta «Guardar modelo»)
+  cartaModeloAviso: "",    // una línea de estado del editor: guardado, original cargado, etc.
 };
 
 // ─── HELPERS ─────────────────────────────────────────────────
@@ -1712,6 +1715,8 @@ function renderConfig() {
       </div>
       <div style="font-size:0.68rem;color:#6b7280;margin-top:8px">Estos datos aparecen en la pantalla de ingreso, en el encabezado de la app y en el PDF exportado.</div>
 
+      ${renderCfgFirmaServicio()}
+
       <div style="border-top:1px solid #e5e7eb;margin-top:14px;padding-top:12px">
         <div class="form-label" style="margin-bottom:8px">Logo institucional</div>
         ${(function(){
@@ -1761,7 +1766,6 @@ function renderConfig() {
     </div>
     ${tablaDias}
     ${renderCfgEvaluacion()}
-    ${renderCfgCarta()}
     ${renderCfgEncuestas()}
     ${renderCfgLegajoRespaldo()}`;
 }
@@ -2758,6 +2762,7 @@ function cerrarSesionJefe() {
   state.modalFicha = null; state.edme = null; state.edmeVer = null;
   state.modalCopiasLegajo = null;
   state.carta = null; state.cartaVer = ""; state.cartaBorrar = ""; state.cartaCfgPaso = "";
+  state.cartaModeloEdit = false; state.cartaModeloTxt = ""; state.cartaModeloAviso = "";
   state.edmeTab = "evaluar"; state.edmeHist = null; state.cfgTextosArea = "";
   state.fechaDraft = {}; state.legajoMigrado = false;
   state.jefe = false; state.view = "calendario"; state.modalDia = null;
@@ -6880,7 +6885,7 @@ const LEGAJO_SNAP_MAX = 6;
 function legajoPaquete() {
   return {
     fichas: lsObj(FICHAS_KEY), evals: lsObj(EVALS_KEY), evalcfg: lsObj(EVALCFG_KEY), encuestas: lsObj(ENCUESTAS_KEY),
-    /* Las cartas emitidas, el firmante con sus plantillas y la imagen de la firma viajan
+    /* Las cartas emitidas, los datos del firmante con su modelo y la imagen de la firma viajan
        en el MISMO paquete: son datos del legajo y se pierden igual que una ficha si no
        entran al respaldo. Un archivo viejo no trae ninguna de las tres claves, y todos
        los lectores de abajo arrancan de {} / "" cuando faltan. */
@@ -6981,6 +6986,11 @@ function legajoAplicar(pkg) {
 function legajoMigrar(yaHayCopia) {
   if (!legajoHabilitado() || state.legajoMigrado) return;
   state.legajoMigrado = true;
+
+  /* Los dos campos del firmante que cambiaron de lugar. Va acá y no en iniciarApp() para que
+     también corra al importar un respaldo viejo (que reescribe guardias_cartacfg). No suma
+     nada a los contadores de abajo: no es un dato del médico y no sale en el cartel. */
+  cartaMigrarFirmante();
 
   const fichasOrig = lsObj(FICHAS_KEY);
   const evalsOrig  = lsObj(EVALS_KEY);
@@ -7174,6 +7184,7 @@ function importarLegajosJSON(ev) {
         state.modalFicha = null; state.edme = null; state.edmeVer = null;
         state.edmeHist = null; fechaDraftReset();
         state.carta = null; state.cartaVer = ""; state.cartaBorrar = ""; state.cartaCfgPaso = "";
+        state.cartaModeloEdit = false; state.cartaModeloTxt = ""; state.cartaModeloAviso = "";
         state.legajoMigrado = false; legajoMigrar(true);
         alert("✅ Legajos importados: " + legajoResumenTexto(legajoResumen(legajoPaquete())) + ".");
       }
@@ -8717,14 +8728,17 @@ function edmeHistCSV() {
    copia del firmante de ese momento. Cambiar después la plantilla, la ficha o el cargo
    no reescribe una carta ya emitida: eso es el punto de un documento firmado. */
 const CARTAS_KEY   = "guardias_cartas";     // { lista: [ …cartas emitidas, la más nueva primero… ] }
-const CARTACFG_KEY = "guardias_cartacfg";   // { firmante: {…}, plantillas: { modelo, blanco } }
+const CARTACFG_KEY = "guardias_cartacfg";   // { firmante: {caja,especialidad,cargo}, plantillas: { modelo } }
 const FIRMA_KEY    = "guardias_firma";      // data URL de la firma; aparte, igual que el logo: pesa
 
+/* La sigla de la caja es FIJA: se imprime así en el pie y así sale en el modelo. No hay
+   campo para cambiarla. {prefijo_caja} sigue existiendo como campo sólo para que un modelo
+   guardado con la versión anterior no se rompa: se reemplaza por esta misma sigla. */
 const CARTA_PREFIJO_DEF = "CJPP";
 const CARTA_MODELO_DEF =
   "A quien corresponda.\n" +
   "\n" +
-  "Por este medio, dejo constancia que {el_la} {dr} {nombre}, CI: {cedula}, {prefijo_caja}: {caja}, se desempeña como médico de emergencia en {institucion} desde {ingreso}.\n" +
+  "Por este medio, dejo constancia que {el_la} {dr} {nombre}, CI: {cedula}, CJPP: {caja}, se desempeña como médico de emergencia en {institucion} desde {ingreso}.\n" +
   "Ha desarrollado su labor de forma adecuada, responsable y eficiente.\n" +
   "Por lo dicho, como médico coordinador del servicio, {lo_la} recomiendo para el desempeño de las actividades que considere pertinentes.\n" +
   "\n" +
@@ -8732,8 +8746,8 @@ const CARTA_MODELO_DEF =
   "\n" +
   "Atentamente.";
 
-/* Los campos que se pueden escribir entre llaves. La lista se muestra tal cual en
-   Configuración, abajo de las dos plantillas. */
+/* Los campos que se pueden escribir entre llaves. La lista se muestra tal cual en la
+   pantalla «Editar modelo». */
 const CARTA_CAMPOS = [
   { k: "nombre",           d: "Nombre del médico" },
   { k: "dr",               d: "«Dr.» o «Dra.», según la ficha" },
@@ -8741,7 +8755,6 @@ const CARTA_CAMPOS = [
   { k: "lo_la",            d: "«lo» o «la», según la ficha" },
   { k: "cedula",           d: "Cédula, de la ficha" },
   { k: "caja",             d: "Número de caja, de la ficha" },
-  { k: "prefijo_caja",     d: "Prefijo de caja (acá abajo; por defecto " + CARTA_PREFIJO_DEF + ")" },
   { k: "ingreso",          d: "Ingreso al servicio, en mes y año (ej.: octubre del 2024)" },
   { k: "ingreso_completo", d: "La misma fecha, en dd/mm/aaaa" },
   { k: "tiempo",           d: "Tiempo en el servicio, calculado (ej.: 2 años y 3 meses)" },
@@ -8750,7 +8763,12 @@ const CARTA_CAMPOS = [
   { k: "fecha",            d: "Fecha de la carta, en dd/mm/aaaa" },
 ];
 
-// ─── FIRMANTE Y PLANTILLAS (localStorage "guardias_cartacfg") ─
+// ─── FIRMANTE Y MODELO (localStorage "guardias_cartacfg") ────
+/* Del firmante quedan acá sólo los tres datos que se editan en ⚙️ Configuración → «Datos
+   del servicio»: caja, especialidad y cargo. El NOMBRE ya no se guarda acá —firma siempre
+   el Coordinador/Jefe— y la sigla de la caja es fija. Se siguen guardando en esta clave,
+   y no en guardias_config, por dos razones: entran en el respaldo de legajos junto con las
+   cartas, y nada de esta clave puede filtrarse al link ?share= ni al gist publicado. */
 function cartaCfgLeer() {
   const o = legajoHabilitado() ? lsObj(CARTACFG_KEY) : {};
   const obj = v => (v && typeof v === "object" && !Array.isArray(v)) ? v : {};
@@ -8758,16 +8776,38 @@ function cartaCfgLeer() {
   const txt = v => String(v == null ? "" : v);
   return {
     firmante: {
-      nombre: txt(fi.nombre), caja: txt(fi.caja), prefijo: txt(fi.prefijo),
-      especialidad: txt(fi.especialidad), cargo: txt(fi.cargo),
+      caja: txt(fi.caja), especialidad: txt(fi.especialidad), cargo: txt(fi.cargo),
     },
-    /* Una plantilla vaciada a mano se respeta como está: por eso se mira el TIPO y no si
-       tiene contenido. El modelo vuelve con «Restablecer modelo», no solo. */
+    /* Un modelo vaciado a mano se respeta como está: por eso se mira el TIPO y no si tiene
+       contenido. El original vuelve con «Restablecer modelo original», no solo. */
     plantillas: {
       modelo: (typeof pl.modelo === "string") ? pl.modelo : CARTA_MODELO_DEF,
-      blanco: (typeof pl.blanco === "string") ? pl.blanco : "",
     },
   };
+}
+/* Migración de la versión anterior, que tenía «Nombre del firmante» y «Prefijo de caja» en
+   su propia sección de Configuración. El nombre pasa al Coordinador/Jefe de «Datos del
+   servicio» SÓLO si ese campo está vacío: ahora el que firma es siempre el coordinador, así
+   que un coordinador ya escrito manda sobre el nombre viejo. El prefijo se descarta, porque
+   la sigla quedó fija en CJPP. Caja, especialidad, cargo y la imagen de la firma no se mueven
+   de donde estaban: siguen en las mismas claves y se ven en los campos nuevos sin tocar nada. */
+function cartaMigrarFirmante() {
+  if (!legajoHabilitado()) return;
+  const o = lsObj(CARTACFG_KEY);
+  const fi = (o.firmante && typeof o.firmante === "object" && !Array.isArray(o.firmante)) ? o.firmante : null;
+  if (!fi) return;
+  if (!(("nombre" in fi) || ("prefijo" in fi))) return;
+  const nombreViejo = String(fi.nombre == null ? "" : fi.nombre).trim();
+  const cfg = state.config || {};
+  if (nombreViejo && !String(cfg.coordinador || "").trim()) {
+    cfg.coordinador = nombreViejo;
+    state.config = cfg;
+    guardarConfig();
+  }
+  delete fi.nombre;
+  delete fi.prefijo;
+  o.firmante = fi;
+  lsSet(CARTACFG_KEY, o);
 }
 function cartaCfgGuardar(cfg) { return legajoHabilitado() ? lsSet(CARTACFG_KEY, cfg) : false; }
 /* Sin redibujar por defecto: render() reescribe el DOM entero y el cursor del input se
@@ -8781,36 +8821,62 @@ function cartaCfgSetFirmante(campo, valor, redibujar) {
   cartaRehacerSiAuto();
   if (redibujar) render();
 }
-function cartaCfgSetPlantilla(cual, valor) {
-  if (!legajoHabilitado()) return;
-  const k = (cual === "blanco") ? "blanco" : "modelo";
-  const cfg = cartaCfgLeer();
-  cfg.plantillas[k] = String(valor == null ? "" : valor);
-  cartaCfgGuardar(cfg);
-}
 function cartaCfgPaso(p) {
   state.cartaCfgPaso = (String(state.cartaCfgPaso) === String(p)) ? "" : String(p || "");
   render();
 }
-function cartaModeloRestablecer() {
+
+// ─── EL MODELO PROPIO: SE EDITA DESDE LA PANTALLA «RECOMENDACIÓN» ─
+/* Un solo modelo guardado, que reemplaza a la «Carta modelo» de fábrica. Mientras se edita,
+   el texto vive en state.cartaModeloTxt y NO se guarda: recién «Guardar modelo» lo escribe.
+   Así «Volver» deja todo como estaba sin tener que preguntar nada. */
+function cartaModeloAbrir() {
   if (!legajoHabilitado()) return;
-  const cfg = cartaCfgLeer();
-  cfg.plantillas.modelo = CARTA_MODELO_DEF;
-  cartaCfgGuardar(cfg);
-  state.cartaCfgPaso = "";
-  cartaRehacerSiAuto();
+  state.cartaModeloEdit = true;
+  state.cartaModeloTxt = cartaCfgLeer().plantillas.modelo;
+  state.cartaModeloAviso = "";
   render();
 }
-/* Los valores que realmente se imprimen. El nombre cae en el Coordinador/Jefe de
-   «Datos del servicio» mientras no se escriba otro, y el prefijo en CJPP mientras esté
-   vacío: por eso los dos campos muestran ese valor como marca de agua y no escrito. */
+function cartaModeloVolver() {
+  state.cartaModeloEdit = false;
+  state.cartaModeloTxt = "";
+  state.cartaModeloAviso = "";
+  render();
+}
+function cartaModeloSetTxt(v) { state.cartaModeloTxt = String(v == null ? "" : v); }   // sin render: el cursor
+function cartaModeloGuardar() {
+  if (!legajoHabilitado()) return;
+  const cfg = cartaCfgLeer();
+  cfg.plantillas.modelo = String(state.cartaModeloTxt == null ? "" : state.cartaModeloTxt);
+  if (!cartaCfgGuardar(cfg)) return;
+  /* La carta en pantalla se rearma con el modelo nuevo, salvo que esté retocada a mano: eso
+     se dice en la línea de aviso en vez de pisarlo en silencio. «↻ Rehacer el texto» sigue
+     siendo la forma de tirar el retoque a propósito. */
+  const c = state.carta;
+  const retocada = !!(c && c.medicoId && c.texto !== c.auto);
+  cartaRehacerSiAuto();
+  state.cartaModeloAviso = retocada
+    ? "Modelo guardado. La carta de la pantalla está retocada a mano, así que no se tocó: usá «↻ Rehacer el texto» para armarla con el modelo nuevo."
+    : "Modelo guardado. La carta de la pantalla se rearmó con él.";
+  render();
+}
+/* No guarda ni pisa nada: deja el texto original en el cuadro y lo dice. Guardar es un paso
+   aparte y a la vista, así que no hace falta preguntar «¿seguro?» ni abrir ningún cartel. */
+function cartaModeloOriginal() {
+  state.cartaModeloTxt = CARTA_MODELO_DEF;
+  state.cartaModeloAviso = "Se cargó el modelo original en el cuadro. Apretá «Guardar modelo» para dejarlo así.";
+  render();
+}
+
+/* Los valores que realmente se imprimen en el pie. El nombre es SIEMPRE el Coordinador/Jefe
+   de «Datos del servicio» y la sigla de la caja es fija: no hay campo para ninguno de los dos. */
 function cartaFirmante() {
   const f = cartaCfgLeer().firmante;
   const cfg = state.config || {};
   return {
-    nombre: f.nombre.trim() || String(cfg.coordinador || "").trim(),
+    nombre: String(cfg.coordinador || "").trim(),
     caja: f.caja.trim(),
-    prefijo: f.prefijo.trim() || CARTA_PREFIJO_DEF,
+    prefijo: CARTA_PREFIJO_DEF,
     especialidad: f.especialidad.trim(),
     cargo: f.cargo.trim(),
   };
@@ -8905,7 +8971,7 @@ function cartaCampos(medicoId, fechaCarta) {
     lo_la: tr ? tr.lo : "lo/la",
     cedula: f.ci || "[completar cédula]",
     caja: f.caja || "[completar número de caja]",
-    prefijo_caja: cartaFirmante().prefijo,
+    prefijo_caja: CARTA_PREFIJO_DEF,   // compatibilidad: un modelo viejo lo sigue resolviendo a CJPP
     ingreso: ingTxt || faltaIngreso,
     ingreso_completo: fmtFecha(ingreso) || faltaIngreso,
     tiempo: (tiempo && tiempo !== "fecha inválida" && tiempo !== "la fecha es futura") ? tiempo : faltaIngreso,
@@ -8920,10 +8986,11 @@ function cartaFaltantes(texto) {
   marcas.forEach(x => { if (!vistos[x]) { vistos[x] = true; out.push(x); } });
   return out;
 }
+/* «En blanco» es siempre vacía y no se edita en ningún lado: la carta se escribe derecho en
+   el cuadro de texto de la pantalla. Por eso no pasa por los campos entre llaves. */
 function cartaArmar(medicoId, plantilla, fechaCarta) {
-  const cfg = cartaCfgLeer();
-  const base = (plantilla === "blanco") ? cfg.plantillas.blanco : cfg.plantillas.modelo;
-  return cartaAplicarCampos(base, cartaCampos(medicoId, fechaCarta));
+  if (plantilla === "blanco") return "";
+  return cartaAplicarCampos(cartaCfgLeer().plantillas.modelo, cartaCampos(medicoId, fechaCarta));
 }
 
 // ─── EL BORRADOR EN PANTALLA ─────────────────────────────────
@@ -8932,7 +8999,7 @@ function cartaArmar(medicoId, plantilla, fechaCarta) {
    manda y sólo se rehace si cambia de médico o de plantilla —o si aprieta «Rehacer»—. */
 function cartaRef() {
   if (!state.carta || typeof state.carta !== "object") {
-    state.carta = { medicoId: "", plantilla: "modelo", texto: "", auto: "", paraQue: "", fecha: hoyISO(), avisoFecha: "" };
+    state.carta = { medicoId: "", plantilla: "modelo", texto: "", auto: "", paraQue: "", fecha: hoyISO(), avisoFecha: "", avisoGuardar: "" };
   }
   return state.carta;
 }
@@ -8963,7 +9030,7 @@ function cartaSetPlantilla(v) {
   cartaRehacer();   // elegir otra plantilla también es empezar de nuevo
   render();
 }
-function cartaSetTexto(v) { cartaRef().texto = String(v == null ? "" : v); }     // sin render: el cursor
+function cartaSetTexto(v) { const c = cartaRef(); c.texto = String(v == null ? "" : v); c.avisoGuardar = ""; }   // sin render: el cursor
 function cartaSetParaQue(v) { cartaRef().paraQue = String(v == null ? "" : v); } // ídem
 /* El trato se elige desde la carta cuando la ficha no lo tiene, y se guarda EN LA FICHA:
    es un dato del médico, no de esta carta. */
@@ -9085,7 +9152,8 @@ function cartaGuardarPDF() {
   const mid = Number(c.medicoId);
   const m = mid ? getMedico(mid) : null;
   if (!m || Number(m.id) === 0) return;
-  if (!String(c.texto || "").trim()) return;
+  if (!String(c.texto || "").trim()) { c.avisoGuardar = "El cuadro de texto está vacío: escribí la carta antes de guardarla."; render(); return; }
+  c.avisoGuardar = "";
   const reg = cartaNorm({
     id: "", ts: Date.now(), fecha: c.fecha, medicoId: m.id, medico: m.nombre,
     paraQue: c.paraQue, texto: c.texto, firmante: cartaFirmante(),
@@ -9097,14 +9165,14 @@ function cartaGuardarPDF() {
   state.cartaVer = ""; state.cartaBorrar = "";
   render();
 }
-/* Carta formal: A4 vertical, tipografía con serif, logo arriba a la izquierda, fecha a la
-   derecha y el pie centrado con lugar para firmar. El bloque de firma lleva break-inside:
+/* Carta formal: A4 vertical, tipografía con serif, y en la hoja nada más que la carta: logo
+   arriba a la izquierda, la fecha de la carta —la única— a la derecha, y el pie centrado con
+   lugar para firmar. El bloque de firma lleva break-inside:
    avoid para que no se parta entre dos hojas. Todo lo que viene del usuario pasa por
    escHTML/escAttr: esta ventana se arma con document.write sobre un window.open que
    HEREDA EL ORIGEN, así que acá un <script> inyectado sí ejecutaría. */
 function cartaImprimir(reg) {
   const c = cartaNorm(reg);
-  const cfgSrv = state.config || {};
   const logo = logoSeguro();
   const firma = firmaSegura();
   const fi = c.firmante;
@@ -9115,19 +9183,31 @@ function cartaImprimir(reg) {
   const html = `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">
 <title>${escHTML(titulo)}</title>
 <style>
-  @page { size: 210mm 297mm; margin: 22mm 20mm 18mm; }
+  /* El título, la fecha con hora, la dirección web y el «Página 1 de 1» no los pone la carta:
+     los dibuja el navegador al imprimir, y siempre DENTRO del margen de la hoja. Con el margen
+     de página en 0 no les queda lugar y no se dibujan; el margen real de la carta lo da el
+     padding del body, así que la hoja A4 queda igual de centrada que antes.
+     Verificado en Chrome. Safari decide eso en su propio diálogo de impresión
+     («Imprimir encabezados y pies de página»), que el CSS no puede tocar. */
+  @page { size: 210mm 297mm; margin: 0; }
   * { box-sizing:border-box; margin:0; padding:0; }
   body { font-family: Georgia,'Times New Roman',serif; color:#111; background:#fff;
          font-size:12pt; line-height:1.75;
          -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  /* El margen de la carta lo da este padding, no la hoja. box-decoration-break:clone es lo que
+     hace que se repita en CADA hoja: sin él, una carta de dos páginas empieza la segunda pegada
+     al borde de arriba, porque el padding de un bloque partido se dibuja sólo en su primer y su
+     último pedazo. Medido en Chrome con una carta de dos hojas. */
+  .hoja { padding: 22mm 20mm 18mm; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
   .head { display:flex; justify-content:space-between; align-items:flex-start; gap:18px; margin-bottom:30px; }
-  .head img { max-height:62px; max-width:170px; display:block; }
+  /* Logo de 4,5 cm de ancho, proporcional. El max-height es sólo un tope por si el logo es
+     muy alto y angosto: con la altura en auto, el navegador baja el ancho junto con ella. */
+  .head img { width:45mm; height:auto; max-width:45mm; max-height:38mm; display:block; }
   /* El margin-left:auto va en el BLOQUE de la derecha, no en la fecha: sin logo el .head
      tiene un solo hijo y space-between lo dejaría pegado a la izquierda. Así la fecha
      queda a la derecha haya logo o no, y sin logo no se dibuja ningún hueco. */
   .der { margin-left:auto; text-align:right; }
   .fecha { font-size:11pt; white-space:nowrap; }
-  .inst { font-size:10pt; color:#374151; margin-top:4px; }
   .cuerpo { white-space:pre-wrap; text-align:justify; }
   .pie { margin-top:34px; text-align:center; break-inside:avoid; page-break-inside:avoid; }
   .pie img { max-height:86px; max-width:230px; display:block; margin:0 auto 2px; }
@@ -9135,12 +9215,11 @@ function cartaImprimir(reg) {
   .raya { width:62mm; border-top:1px solid #111; margin:0 auto 6px; }
   .pie div.nom { font-weight:700; font-size:12pt; }
   .pie div.dato { font-size:11pt; }
-</style></head><body>
+</style></head><body><div class="hoja">
   <div class="head">
     ${logo ? `<img src="${escAttr(logo)}" alt="">` : ""}
     <div class="der">
       <div class="fecha">${escHTML(fechaTxt || "")}</div>
-      ${cfgSrv.institucion ? `<div class="inst">${escHTML(cfgSrv.institucion)}</div>` : ""}
     </div>
   </div>
 
@@ -9154,14 +9233,63 @@ function cartaImprimir(reg) {
     ${fi.especialidad ? `<div class="dato">${escHTML(fi.especialidad)}</div>` : ""}
     ${fi.cargo ? `<div class="dato">${escHTML(fi.cargo)}</div>` : ""}
   </div>
-</body></html>`;
+</div></body></html>`;
 
   return imprimirVentana(html);
+}
+
+// ─── PANTALLA «EDITAR MODELO» ────────────────────────────────
+/* Ocupa el lugar de la pantalla de la carta mientras está abierta: un cuadro con el texto del
+   modelo —los campos entre llaves a la vista— y tres botones. Nada se guarda hasta «Guardar
+   modelo», así que «Volver» no necesita preguntar nada. */
+function renderCartaModeloEdit() {
+  if (!legajoHabilitado()) return "";
+  const txt = String(state.cartaModeloTxt == null ? "" : state.cartaModeloTxt);
+  const aviso = String(state.cartaModeloAviso || "");
+
+  return `
+    <div class="card-wrap" style="padding:16px;margin-bottom:14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px">
+        <div style="font-family:Georgia,serif;font-size:0.98rem;color:#111827">✏️ Editar el modelo de la carta</div>
+        <button class="btn btn-secondary btn-sm" onclick="cartaModeloVolver()">← Volver</button>
+      </div>
+      <div style="font-size:0.75rem;color:#6b7280;line-height:1.55;margin-bottom:10px">
+        Éste es el texto con el que se arma cada carta. Lo que escribas <b>entre llaves</b> se reemplaza por el dato
+        del médico; el resto sale tal cual. Se guarda <b>un solo modelo</b>, que reemplaza a la carta modelo original.
+      </div>
+
+      <textarea class="form-input" rows="15" style="resize:vertical;font-family:Georgia,'Times New Roman',serif;font-size:0.86rem;line-height:1.7"
+        placeholder="El texto del modelo, con los campos entre llaves."
+        oninput="cartaModeloSetTxt(this.value)">${escHTML(txt)}</textarea>
+
+      <div style="display:flex;gap:9px;flex-wrap:wrap;align-items:center;margin-top:12px">
+        <button class="btn btn-primary" onclick="cartaModeloGuardar()">Guardar modelo</button>
+        <button class="btn btn-secondary" onclick="cartaModeloOriginal()">↺ Restablecer modelo original</button>
+        <button class="btn btn-secondary" onclick="cartaModeloVolver()">Volver</button>
+      </div>
+      ${aviso ? `<div style="font-size:0.73rem;color:#15803d;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:7px;padding:7px 10px;margin-top:9px;line-height:1.55">${escHTML(aviso)}</div>` : ""}
+      <div style="font-size:0.72rem;color:#6b7280;margin-top:8px">Nada se guarda hasta que aprietes <b>«Guardar modelo»</b>: si volvés antes, el modelo queda como estaba.</div>
+
+      <div style="border-top:1px solid #e5e7eb;margin-top:14px;padding-top:12px">
+        <div style="font-size:0.72rem;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Campos que se pueden usar</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:4px 14px">
+          ${CARTA_CAMPOS.map(x => `<div style="font-size:0.72rem;color:#6b7280;line-height:1.5">
+            <code style="background:#f1f5f9;border:1px solid #e2e8f0;border-radius:4px;padding:1px 5px;color:#1d4ed8">{${escHTML(x.k)}}</code>
+            ${escHTML(x.d)}</div>`).join("")}
+        </div>
+        <div style="font-size:0.71rem;color:#b45309;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:7px 10px;margin-top:9px;line-height:1.55">
+          Lo que no sea ninguno de éstos queda tal cual. Si a la ficha del médico le falta un dato, en el texto queda
+          escrito <b>[completar cédula]</b> (o el que sea) y la pantalla de la carta lo avisa en una línea:
+          nada se inventa ni se deja en blanco sin decirlo.
+        </div>
+      </div>
+    </div>`;
 }
 
 // ─── PANTALLA «RECOMENDACIÓN» ────────────────────────────────
 function renderCartaPantalla() {
   if (!legajoHabilitado()) return "";
+  if (state.cartaModeloEdit) return renderCartaModeloEdit();
   const c = cartaRef();
   const fi = cartaFirmante();
   const mid = Number(c.medicoId);
@@ -9169,7 +9297,6 @@ function renderCartaPantalla() {
   const f = m ? fichaDe(mid) : null;
   const tr = f ? drTrato(f.dr) : null;
   const faltan = m ? cartaFaltantes(c.texto) : [];
-  const hayTexto = !!String(c.texto || "").trim();
   const editado = m && c.texto !== c.auto;
 
   const selMedicoCarta = `<select class="form-select" onchange="cartaSetMedico(this.value)">
@@ -9202,7 +9329,7 @@ function renderCartaPantalla() {
 
   const avisoFirmante = (m && (!fi.nombre || !fi.cargo)) ? `
     <div style="font-size:0.73rem;color:#6b7280;margin-top:7px;line-height:1.5">
-      ${!fi.nombre ? "El pie de la carta va a salir <b>sin nombre del firmante</b>. " : ""}${!fi.cargo ? "No hay <b>cargo</b> cargado. " : ""}Se completan en ⚙️ Configuración → ✉️ Carta de recomendación.
+      ${!fi.nombre ? "El pie de la carta va a salir <b>sin nombre</b>: no hay Coordinador/Jefe cargado. " : ""}${!fi.cargo ? "No hay <b>cargo</b> cargado. " : ""}Se completan en ⚙️ Configuración → «Datos del servicio».
     </div>` : "";
 
   const pantallaNueva = !m
@@ -9211,8 +9338,11 @@ function renderCartaPantalla() {
         ${selMedicoCarta}
         <div style="font-size:0.75rem;color:#6b7280;margin-top:10px;line-height:1.55">
           Elegí un médico y la carta se arma sola con los datos de su ficha, en un cuadro de texto que podés retocar
-          antes de guardar el PDF. La <b>plantilla</b>, los <b>datos del firmante</b> y la <b>imagen de la firma</b>
-          se configuran en ⚙️ Configuración → ✉️ Carta de recomendación.
+          antes de guardar el PDF. El <b>texto del modelo</b> se edita con el botón de acá abajo; el <b>nombre que firma</b>,
+          la <b>especialidad</b>, el <b>CJPP</b>, el <b>cargo</b> y la <b>firma</b>, en ⚙️ Configuración → «Datos del servicio».
+        </div>
+        <div style="margin-top:10px">
+          <button class="btn btn-secondary btn-sm" onclick="cartaModeloAbrir()">✏️ Editar modelo</button>
         </div>
         <div style="font-size:0.72rem;color:#6b7280;margin-top:10px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:7px;padding:8px 10px;line-height:1.5">
           🔒 Esto se ve sólo en modo jefe y se guarda en este navegador. Las cartas emitidas <b>no</b> salen en el link
@@ -9247,12 +9377,13 @@ function renderCartaPantalla() {
           <div class="form-label" style="margin:0">Texto de la carta</div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             ${editado ? `<span style="font-size:0.7rem;color:#1d4ed8">Texto retocado a mano</span>` : ""}
-            <button class="btn btn-secondary btn-sm" onclick="cartaRehacerBoton()" title="Volver a armar el texto con la plantilla y los datos de ahora">↻ Rehacer el texto</button>
+            <button class="btn btn-secondary btn-sm" onclick="cartaModeloAbrir()" title="Editar el texto del modelo con el que se arman todas las cartas">✏️ Editar modelo</button>
+            <button class="btn btn-secondary btn-sm" onclick="cartaRehacerBoton()" title="Volver a armar el texto con el modelo y los datos de ahora">↻ Rehacer el texto</button>
           </div>
         </div>
         <textarea class="form-input" rows="16" style="resize:vertical;font-family:Georgia,'Times New Roman',serif;font-size:0.88rem;line-height:1.7"
-          placeholder="${c.plantilla === "blanco" ? "La plantilla «En blanco» está vacía: escribí la carta acá, o cargale un texto en ⚙️ Configuración." : "El texto de la carta."}"
-          oninput="cartaSetTexto(this.value)">${escHTML(c.texto)}</textarea>
+          placeholder="${c.plantilla === "blanco" ? "«En blanco»: escribí la carta acá." : "El texto de la carta."}"
+          oninput="cartaSetTexto(this.value)" onchange="render()">${escHTML(c.texto)}</textarea>
         <div style="font-size:0.71rem;color:#6b7280;margin-top:6px;line-height:1.5">
           Lo que diga este cuadro es lo que sale impreso, con los mismos saltos de línea. Cuando guardes el PDF se anota
           <b>este texto exacto</b> en el historial de abajo: si después cambiás la plantilla o la ficha, la carta vieja no cambia.
@@ -9260,11 +9391,10 @@ function renderCartaPantalla() {
         ${avisoFirmante}
 
         <div style="display:flex;gap:9px;flex-wrap:wrap;align-items:center;margin-top:14px">
-          <button class="btn btn-primary" onclick="cartaGuardarPDF()"${hayTexto ? "" : ` disabled style="opacity:.5;cursor:not-allowed"`}>📄 Guardar PDF</button>
-          <span style="font-size:0.71rem;color:#6b7280">${hayTexto
-            ? "Se abre la ventana de impresión: elegí «Guardar como PDF»."
-            : "El cuadro de texto está vacío: escribí la carta antes de guardarla."}</span>
+          <button class="btn btn-primary" onclick="cartaGuardarPDF()">📄 Guardar PDF</button>
+          <span style="font-size:0.71rem;color:#6b7280">Se abre la ventana de impresión: elegí «Guardar como PDF».</span>
         </div>
+        ${c.avisoGuardar ? `<div style="font-size:0.73rem;color:#b45309;background:#fffbeb;border:1px solid #fde68a;border-radius:7px;padding:7px 10px;margin-top:9px">${escHTML(c.avisoGuardar)}</div>` : ""}
       </div>`;
 
   return pantallaNueva + renderCartaHistorial();
@@ -9332,15 +9462,17 @@ function renderCartaHistorial() {
     </div>`;
 }
 
-// ─── CONFIGURACIÓN: CARTA DE RECOMENDACIÓN ───────────────────
-function renderCfgCarta() {
+// ─── DATOS DEL SERVICIO: EL PIE DE LAS CARTAS ────────────────
+/* Especialidad, número de CJPP, cargo y la imagen de la firma se editan en ⚙️ Configuración →
+   «Datos del servicio», debajo del Coordinador/Jefe, porque son los datos de quien firma.
+   Sólo se usan en el pie de las cartas de recomendación: no salen en la pantalla de ingreso,
+   ni en el encabezado de la app, ni en los otros PDF, ni en el link compartido, ni en
+   «Publicar mes» o «Exportar mes». */
+function renderCfgFirmaServicio() {
   if (!legajoHabilitado()) return "";
-  const cfgCarta = cartaCfgLeer();
-  const f = cfgCarta.firmante;
-  const efectivo = cartaFirmante();
+  const f = cartaCfgLeer().firmante;
   const firma = firmaSegura();
   const paso = String(state.cartaCfgPaso || "");
-  const esModeloDeFabrica = cfgCarta.plantillas.modelo === CARTA_MODELO_DEF;
 
   const campoTxt = (campo, etiqueta, marca, ayuda) => `
     <div>
@@ -9353,7 +9485,7 @@ function renderCfgCarta() {
   const bloqueFirma = firma
     ? `<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
         <div style="background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;padding:8px 12px">
-          <img src="${escAttr(firma)}" alt="Firma del firmante" style="max-height:72px;max-width:220px;display:block">
+          <img src="${escAttr(firma)}" alt="Firma del coordinador" style="max-height:72px;max-width:220px;display:block">
         </div>
         <div style="display:flex;flex-direction:column;gap:6px">
           <button class="btn btn-secondary btn-sm" onclick="document.getElementById('firma-input').click()">✍️ Cambiar firma</button>
@@ -9368,77 +9500,33 @@ function renderCfgCarta() {
       </div>`
     : `<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
         <button class="btn btn-secondary btn-sm" onclick="document.getElementById('firma-input').click()">✍️ Subir firma</button>
-        <span style="font-size:0.7rem;color:#6b7280">PNG con fondo transparente, JPG o SVG. Si no cargás ninguna, en el PDF queda el espacio en blanco para firmar a mano.</span>
+        <span style="font-size:0.7rem;color:#6b7280">PNG con fondo transparente, JPG o SVG. Si no cargás ninguna, en la carta queda el espacio en blanco para firmar a mano.</span>
       </div>`;
 
   return `
-    <div class="section-title" style="margin-top:24px">✉️ Carta de recomendación</div>
-    <div class="card-wrap" style="padding:14px;margin-bottom:20px">
-      <div style="font-size:0.72rem;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px">Datos del firmante</div>
-      <div class="form-grid-2">
-        ${campoTxt("nombre", "Nombre del firmante", efectivo.nombre || "Ej.: Dr. M. Dos Santos",
-          f.nombre.trim() ? "" : (String((state.config || {}).coordinador || "").trim()
-            ? "Vacío: sale el Coordinador/Jefe de «Datos del servicio» (<b>" + escHTML(efectivo.nombre) + "</b>)."
-            : "Vacío, y «Datos del servicio» tampoco tiene Coordinador/Jefe: el pie de la carta saldría <b>sin nombre</b>."))}
-        ${campoTxt("caja", "Número de caja", "N.º de afiliación",
-          "En el pie sale como «" + escHTML(efectivo.prefijo) + " " + escHTML(f.caja.trim() || "…") + "». Vacío: no sale esa línea.")}
-        ${campoTxt("prefijo", "Prefijo de caja", CARTA_PREFIJO_DEF,
-          f.prefijo.trim() ? "" : "Vacío: se usa <b>" + escHTML(CARTA_PREFIJO_DEF) + "</b>.")}
-        ${campoTxt("especialidad", "Especialidad (opcional)", "Ej.: Cardiólogo · Intensivista",
-          "Vacía: esa línea <b>no aparece</b> en el PDF.")}
-      </div>
-      <div style="margin-top:10px">
-        <div class="form-label">Cargo</div>
-        <input class="form-input" value="${escAttr(f.cargo)}" placeholder="Ej.: Coordinador Emergencia de GREMEDA-Artigas"
-          autocomplete="off" oninput="cartaCfgSetFirmante('cargo',this.value)" onchange="render()">
-      </div>
-
       <div style="border-top:1px solid #e5e7eb;margin-top:14px;padding-top:12px">
-        <div class="form-label" style="margin-bottom:8px">Imagen de la firma</div>
-        ${bloqueFirma}
-        <input type="file" id="firma-input" accept="image/png,image/jpeg,image/svg+xml,image/*" style="display:none" onchange="subirFirma(event)">
-        <div style="font-size:0.68rem;color:#6b7280;margin-top:8px">Se imprime centrada en el pie de la carta, arriba del nombre. No se usa en ningún otro PDF.</div>
-      </div>
-
-      <div style="border-top:1px solid #e5e7eb;margin-top:14px;padding-top:12px">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
-          <div style="font-size:0.72rem;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:1px">Plantilla «Carta modelo»</div>
-          ${paso === "modelo"
-            ? `<div style="display:flex;gap:6px;align-items:center">
-                <span style="font-size:0.72rem;color:#b91c1c;font-weight:700">¿Seguro? Se pierde lo editado acá.</span>
-                <button class="btn btn-secondary btn-sm" style="color:#b91c1c;border-color:#fecaca" onclick="cartaModeloRestablecer()">Sí</button>
-                <button class="btn btn-secondary btn-sm" onclick="cartaCfgPaso('')">No</button>
-              </div>`
-            : `<button class="btn btn-secondary btn-sm" onclick="cartaCfgPaso('modelo')"${esModeloDeFabrica ? ` disabled style="opacity:.5;cursor:not-allowed" title="Ya es la original"` : ""}>↺ Restablecer modelo</button>`}
+        <div class="form-grid-2">
+          ${campoTxt("especialidad", "Especialidad (opcional)", "Ej.: Cardiólogo · Intensivista",
+            "Vacía: esa línea <b>no aparece</b> en la carta.")}
+          ${campoTxt("caja", "Número de CJPP", "N.º de afiliación",
+            "En el pie sale como «" + escHTML(CARTA_PREFIJO_DEF) + " " + escHTML(f.caja.trim() || "…") + "». Vacío: no sale esa línea.")}
         </div>
-        <textarea class="form-input" rows="11" style="resize:vertical;font-family:Georgia,'Times New Roman',serif;font-size:0.84rem;line-height:1.65"
-          oninput="cartaCfgSetPlantilla('modelo',this.value)" onchange="render()">${escHTML(cfgCarta.plantillas.modelo)}</textarea>
-        ${esModeloDeFabrica ? "" : `<div style="font-size:0.7rem;color:#1d4ed8;margin-top:4px">Editada: ya no es la original.</div>`}
-      </div>
-
-      <div style="border-top:1px solid #e5e7eb;margin-top:14px;padding-top:12px">
-        <div style="font-size:0.72rem;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Plantilla «En blanco»</div>
-        <textarea class="form-input" rows="5" style="resize:vertical;font-family:Georgia,'Times New Roman',serif;font-size:0.84rem;line-height:1.65"
-          placeholder="Dejala vacía para escribir cada carta desde cero, o poné acá un encabezado fijo."
-          oninput="cartaCfgSetPlantilla('blanco',this.value)" onchange="render()">${escHTML(cfgCarta.plantillas.blanco)}</textarea>
-      </div>
-
-      <div style="border-top:1px solid #e5e7eb;margin-top:14px;padding-top:12px">
-        <div style="font-size:0.72rem;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Campos que se pueden usar</div>
-        <div style="font-size:0.73rem;color:#374151;line-height:1.75">
-          Escribilos entre llaves en cualquiera de las dos plantillas. Lo que no sea ninguno de éstos queda tal cual.
+        <div style="margin-top:10px">
+          <div class="form-label">Cargo</div>
+          <input class="form-input" value="${escAttr(f.cargo)}" placeholder="Ej.: Coordinador Emergencia de GREMEDA-Artigas"
+            autocomplete="off" oninput="cartaCfgSetFirmante('cargo',this.value)" onchange="render()">
+          <div style="font-size:0.69rem;color:#9ca3af;margin-top:4px">Vacío: esa línea <b>no aparece</b> en la carta.</div>
         </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:4px 14px;margin-top:7px">
-          ${CARTA_CAMPOS.map(x => `<div style="font-size:0.72rem;color:#6b7280;line-height:1.5">
-            <code style="background:#f1f5f9;border:1px solid #e2e8f0;border-radius:4px;padding:1px 5px;color:#1d4ed8">{${escHTML(x.k)}}</code>
-            ${escHTML(x.d)}</div>`).join("")}
+        <div style="margin-top:12px">
+          <div class="form-label" style="margin-bottom:8px">Firma del Coordinador / Jefe</div>
+          ${bloqueFirma}
+          <input type="file" id="firma-input" accept="image/png,image/jpeg,image/svg+xml,image/*" style="display:none" onchange="subirFirma(event)">
         </div>
-        <div style="font-size:0.71rem;color:#b45309;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:7px 10px;margin-top:9px;line-height:1.55">
-          Si a la ficha del médico le falta un dato, en el texto queda escrito <b>[completar cédula]</b> (o el que sea)
-          y la pantalla de la carta lo avisa en una línea. Nada se inventa ni se deja en blanco sin decirlo.
+        <div style="font-size:0.68rem;color:#6b7280;margin-top:10px;line-height:1.55">
+          Especialidad, CJPP, cargo y firma se usan solo en el pie de las cartas de recomendación.
+          El nombre que firma es siempre el <b>Coordinador / Jefe</b> de acá arriba.
         </div>
-      </div>
-    </div>`;
+      </div>`;
 }
 
 // ─── AVISO DE EVALUACIÓN: SÓLO EN EL MES QUE CORRESPONDE ─────
